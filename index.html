@@ -306,10 +306,10 @@
   <div class="nav next" id="lbNext">›</div>
   <div class="cap" id="lbCap"></div>
   <div class="lb-save">
-    <button class="btn" data-scope="all" data-mode="loc">모든사진 분류위치</button>
-    <button class="btn" data-scope="all" data-mode="plain">모든사진 저장</button>
-    <button class="btn" data-scope="cur" data-mode="loc">현재사진 분류위치</button>
-    <button class="btn" data-scope="cur" data-mode="plain">현재사진 저장</button>
+    <button class="btn" data-scope="all" data-mode="loc">모든사진 위치포함 저장</button>
+    <button class="btn" data-scope="all" data-mode="plain">모든사진 위치 미표기 저장</button>
+    <button class="btn" data-scope="cur" data-mode="loc">현재사진 위치포함 저장</button>
+    <button class="btn" data-scope="cur" data-mode="plain">현재사진 위치 미표기 저장</button>
   </div>
   <div class="strip" id="lbStrip"></div>
 </div>
@@ -1257,25 +1257,42 @@ function makeFname(m){
   if(m.title)parts.push(m.title);
   return (parts.join('_')||'사진').replace(/[\\/:*?"<>|]/g,'');
 }
-async function saveOne(idx,mode){
+async function photoToBlob(idx,mode){
   const src=lbList[idx],m=lbMeta[idx]||{};
   const nm=makeFname(m);
   const blob=await fetchAsBlob(src);
-  if(!blob){alert('사진을 불러올 수 없습니다.');return;}
-  if(mode==='plain'){dlBlob(blob,nm+'.jpg');return;}
+  if(!blob)return null;
+  if(mode==='plain')return{blob,name:nm+'.jpg'};
   return new Promise(res=>{const img=new Image();img.crossOrigin='anonymous';img.onload=()=>{const cv=document.createElement('canvas');cv.width=img.naturalWidth;cv.height=img.naturalHeight;
     const x=cv.getContext('2d');x.drawImage(img,0,0);
     drawCaptionBL(x,cv.width,cv.height,{cat:m.cat,title:m.title});
-    cv.toBlob(b=>{dlBlob(b,nm+'.jpg');res();},'image/jpeg',0.92);};img.onerror=()=>{dlBlob(blob,nm+'.jpg');res();};img.src=URL.createObjectURL(blob);});
+    cv.toBlob(b=>{res({blob:b,name:nm+'.jpg'});},'image/jpeg',0.92);};img.onerror=()=>{res({blob,name:nm+'.jpg'});};img.src=URL.createObjectURL(blob);});
+}
+async function buildZip(entries){
+  const{default:JSZip}=await import('https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm');
+  const zip=new JSZip();
+  const used={};
+  entries.forEach(e=>{if(!e)return;let n=e.name;if(used[n]){let i=2;while(used[n.replace('.jpg',`_${i}.jpg`)])i++;n=n.replace('.jpg',`_${i}.jpg`);}used[n]=true;zip.file(n,e.blob);});
+  return await zip.generateAsync({type:'blob'});
 }
 document.querySelector('.lb-save').onclick=async e=>{
   const b=e.target.closest('[data-scope]');if(!b)return;
-  b.disabled=true;b.textContent+=' ⏳';
+  const label=b.textContent;
+  b.disabled=true;b.textContent='준비 중… ⏳';
   const scope=b.dataset.scope,mode=b.dataset.mode;
   try{
-    if(scope==='cur'){await saveOne(lbIdx,mode);}
-    else{for(let i=0;i<lbList.length;i++){await saveOne(i,mode);await new Promise(r=>setTimeout(r,400));}}
-  }finally{b.disabled=false;b.textContent=b.textContent.replace(' ⏳','');}
+    if(scope==='cur'){
+      const r=await photoToBlob(lbIdx,mode);
+      if(r)dlBlob(r.blob,r.name);
+    }else{
+      const entries=[];
+      for(let i=0;i<lbList.length;i++){b.textContent=`${i+1}/${lbList.length} ⏳`;entries.push(await photoToBlob(i,mode));}
+      b.textContent='압축 중… ⏳';
+      const zipBlob=await buildZip(entries);
+      const pname=activeProj()?.name||'사진';
+      dlBlob(zipBlob,`${pname}_${mode==='loc'?'위치포함':'원본'}.zip`);
+    }
+  }finally{b.disabled=false;b.textContent=label;}
 };
 
 // ---- 사진 보기 (전체 갤러리, 분류 필터 반영) ----
