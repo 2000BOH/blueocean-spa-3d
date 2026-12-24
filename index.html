@@ -213,6 +213,13 @@
   .wk-photos{display:flex;gap:6px;overflow-x:auto;margin:0 0 10px}
   .wk-photos img{width:96px;height:96px;object-fit:cover;border-radius:8px;cursor:pointer;flex:0 0 auto}
   body.week .pin .cap{max-width:180px;white-space:normal;text-align:center;line-height:1.3;word-break:keep-all}
+  .wk-edit{border:1px solid var(--accent);border-radius:10px;padding:10px 12px;margin:10px 0 4px;font-size:13px;line-height:1.5}
+  .wk-edit .prow{margin-top:8px}
+  .wk-edit input{width:100%;background:#0e1622;border:1px solid var(--line);border-radius:9px;color:#8fd3ff;padding:9px;font-size:12px;margin-top:8px}
+  .wk-floors{display:flex;gap:6px;margin:0 0 10px}
+  .wk-floors .btn{flex:1;padding:7px}
+  .wk-floors .btn.sel{background:var(--accent);color:#04121f}
+  body.weekedit .pin{touch-action:none;cursor:grab}
   body.week .pin.on .dot{outline:3px solid #fff}
   @media (max-width:760px){
     body.week .topbar{left:12px;top:12px}
@@ -1104,10 +1111,12 @@ function renderPins(){
     const style=bg?` style="background:${bg}"`:'';
     if(d.plus){ el.className='pin opinion'+(hasImg?' hasimg':''); el.innerHTML=`<div class="obadge"${style}>${d.num}<i class="plus">+</i></div>`+cap; }
     else { el.className='pin'+(hasImg?' hasimg':''); el.innerHTML=`<div class="dot"${style}><span>${d.num}</span></div>`+cap; }
+    const obj=new CSS2DObject(el);
     if(IS_WEEK&&pin.id===weekSel)el.classList.add('on');
     el.onmouseenter=ev=>showPop(pin,ev); el.onmousemove=ev=>movePop(ev); el.onmouseleave=hidePop;
-    el.onclick=ev=>{ev.stopPropagation(); if(opinionMode&&isCheck(pin)) addOpinionTo(pin); else openPanel(pin);};
-    const obj=new CSS2DObject(el); obj.position.set(pin.lx,pin.ly,pin.lz); obj.visible=vis;
+    if(IS_WEEK&&WEEK_EDIT)enableWeekDrag(pin,el,obj);
+    el.onclick=ev=>{ev.stopPropagation(); if(weekDragged){weekDragged=false;return;} if(opinionMode&&isCheck(pin)) addOpinionTo(pin); else openPanel(pin);};
+    obj.position.set(pin.lx,pin.ly,pin.lz); obj.visible=vis;
     grp.group.add(obj); pinObjs.push({pin,obj,el});
   });
   renderPointList(disp); renderCatLegend();
@@ -1398,6 +1407,64 @@ document.getElementById('pthd').onclick=()=>{const ptl=document.getElementById('
 
 // ================= 주간 일정 보기 =================
 // 목록이 가리는 만큼 화면 중심을 옮긴다 (PC: 왼쪽 목록, 폰: 아래쪽 목록)
+// 번호 위치 : 링크의 m=아이디.층.x.y_... 가 weeks 파일의 위치보다 우선한다. &edit=1 이면 번호를 끌어 옮길 수 있다.
+const WEEK_EDIT=new URLSearchParams(location.search).get('edit')==='1';
+const inRange=(v,lo,hi)=>Math.max(lo,Math.min(hi,Math.round(v)));
+function weekMoveTo(it,floor,x,y){
+  it.floor=floor;it.x=inRange(x,-15000,75000);it.y=inRange(y,-15000,45000);it.lx=wx(it.x);it.lz=wz(it.y);it.moved=true;
+  const room=D.floors[floor].rooms.find(q=>it.x>=q.x0&&it.x<=q.x1&&it.y>=q.y0&&it.y<=q.y1);
+  it.place=floor+(room?' '+room.name:'');
+  if(floor==='1F'&&Math.abs(it.x-62000)<8000&&Math.abs(it.y-15375)<4500)it.place='나대지 주차장';
+}
+function weekMovesFromUrl(){
+  (new URLSearchParams(location.search).get('m')||'').split('_').forEach(t=>{
+    const g=t.match(/^([a-z0-9]+)\.([123])\.(-?\d{1,6})\.(-?\d{1,6})$/); if(!g)return;
+    const it=weekItems.find(x=>x.key===g[1]&&x.floor); if(it)weekMoveTo(it,g[2]+'F',+g[3],+g[4]);
+  });
+}
+function weekShareUrl(){
+  const m=weekItems.filter(x=>x.moved).map(x=>[x.key,x.floor[0],x.x,x.y].join('.')).join('_');
+  return `${location.origin}${location.pathname}?w=${WEEK_ID}${m?'&m='+m:''}`;
+}
+function weekChanged(it){
+  const sub=document.querySelector(`.wk-item[data-id="${it.id}"] .wk-s`);
+  if(sub)sub.textContent=[it.date,it.place].filter(Boolean).join(' · ');
+  document.querySelectorAll(`.wk-floors[data-id="${it.id}"] .btn`).forEach(b=>b.classList.toggle('sel',b.textContent===it.floor));
+  const u=document.getElementById('wkUrl'); if(u)u.value=weekShareUrl();
+  history.replaceState(null,'',weekShareUrl()+'&edit=1');   // 새로고침해도 옮긴 위치 유지
+}
+let weekDragged=false;
+function enableWeekDrag(pin,el,obj){
+  el.addEventListener('pointerdown',e=>{
+    e.preventDefault(); weekDragged=false;
+    const plane=new THREE.Plane(new THREE.Vector3(0,1,0),-(elevOf(pin.floor)+pin.ly)), pt=new THREE.Vector3();
+    const hit=ev=>{ndc.set(ev.clientX/innerWidth*2-1,1-ev.clientY/innerHeight*2);ray.setFromCamera(ndc,camera);return ray.ray.intersectPlane(plane,pt);};
+    if(!hit(e))return;
+    const sx=e.clientX,sy=e.clientY,ox=pin.lx-pt.x,oz=pin.lz-pt.z;
+    el.setPointerCapture(e.pointerId);
+    const move=ev=>{
+      if(!weekDragged&&Math.hypot(ev.clientX-sx,ev.clientY-sy)<5)return;
+      weekDragged=true; if(!hit(ev))return;
+      weekMoveTo(pin,pin.floor,(pt.x+ox)/S+cx,(pt.z+oz)/S+cy);
+      obj.position.set(pin.lx,pin.ly,pin.lz);
+    };
+    const end=()=>{el.removeEventListener('pointermove',move);el.removeEventListener('pointerup',end);el.removeEventListener('pointercancel',end);
+      if(weekDragged)weekChanged(pin);};
+    el.addEventListener('pointermove',move);el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end);
+  });
+}
+function weekEditBar(){
+  const b=document.createElement('div');b.className='wk-edit';
+  b.innerHTML=`<b>번호 옮기기</b><br>도면의 번호를 손가락이나 마우스로 끌어 옮기세요. 층은 목록의 층 버튼으로 바꿉니다. 다 옮긴 뒤 링크를 복사해 공유하세요.
+    <input id="wkUrl" readonly/><div class="prow"><button class="btn" id="wkCopy">옮긴 링크 복사</button><button class="btn" id="wkReset">처음 위치로</button></div>`;
+  b.querySelector('#wkUrl').onclick=e=>e.target.select();
+  b.querySelector('#wkCopy').onclick=async e=>{const u=b.querySelector('#wkUrl');
+    try{await navigator.clipboard.writeText(u.value);e.target.textContent='복사됨';}
+    catch(err){u.select();e.target.textContent='위 주소를 길게 눌러 복사하세요';}
+    setTimeout(()=>e.target.textContent='옮긴 링크 복사',2500);};
+  b.querySelector('#wkReset').onclick=()=>{location.href=`${location.pathname}?w=${WEEK_ID}&edit=1`;};
+  return b;
+}
 function weekInset(){return innerWidth<=760?{x:0,y:innerHeight*0.5}:{x:360,y:0};}
 function weekLayout(){const i=weekInset();
   camera.setViewOffset(innerWidth,innerHeight,-i.x/2,i.y/2,innerWidth,innerHeight);}
@@ -1421,8 +1488,10 @@ async function bootWeek(){
   document.title=`주간 일정 ${md(wk.from,'금')}~${md(wk.to,'목')}`;
   box.append(mk('h1','','주간 시설·운영 일정'),mk('div','wk-range',`${md(wk.from,'금')} ~ ${md(wk.to,'목')}`));
   let n=0;
-  weekItems=wk.items.map((it,i)=>({...it,id:'w'+i,category:it.cat,photos:it.photos||[],
+  weekItems=wk.items.map((it,i)=>({...it,id:'w'+i,key:it.id||'w'+i,category:it.cat,photos:it.photos||[],
     num:it.floor?String(++n):'',lx:it.floor?wx(it.x):0,ly:0.4,lz:it.floor?wz(it.y):0}));
+  weekMovesFromUrl();
+  if(WEEK_EDIT){document.body.classList.add('weekedit');box.append(weekEditBar());box.querySelector('#wkUrl').value=weekShareUrl();}
   WEEK_CATS.forEach(([cat,label,color])=>{
     const list=weekItems.filter(x=>x.cat===cat); if(!list.length)return;
     const h=mk('h2'),dot=mk('i');dot.style.background=color;h.append(dot,label);box.append(h);
@@ -1431,6 +1500,9 @@ async function bootWeek(){
       b.append(mk('div','wk-t',(it.num?it.num+'. ':'')+it.title),mk('div','wk-s',[it.date,it.place].filter(Boolean).join(' · ')));
       if(it.note)b.append(mk('div','wk-s',it.note));
       b.onclick=()=>selectWeekItem(it.id); box.append(b);
+      if(WEEK_EDIT&&it.floor){const fr=mk('div','wk-floors');fr.dataset.id=it.id;
+        ['1F','2F','3F'].forEach(f=>{const fb=mk('button','btn'+(f===it.floor?' sel':''),f);
+          fb.onclick=()=>{weekMoveTo(it,f,it.x,it.y);weekChanged(it);selectWeekItem(it.id);};fr.append(fb);});box.append(fr);}
       if(it.photos.length){const row=mk('div','wk-photos');
         it.photos.forEach((src,i)=>{const im=mk('img');im.src=src;im.alt=it.title+' 사진 '+(i+1);
           im.onclick=()=>openLightbox(it.photos,i,it.photos.map(()=>({cat:it.cat,title:it.title})));row.append(im);});
